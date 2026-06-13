@@ -1,13 +1,13 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <Wire.h>
 #include "esp_camera.h"
  
-// ── Credentials ──────────────────────────────────────────────────────────────
-// TIP: move these to a secrets.h and add it to .gitignore
+
 const char* ssid     = "Sana's Galaxy A54 5G";
 const char* password = "Hamilton_44";
  
-// ── Hardware ──────────────────────────────────────────────────────────────────
+
 const int BUTTON_PIN = 4;
  
 #define PWDN_GPIO_NUM    -1
@@ -27,22 +27,42 @@ const int BUTTON_PIN = 4;
 #define HREF_GPIO_NUM    7
 #define PCLK_GPIO_NUM    5
  
-// ── State ─────────────────────────────────────────────────────────────────────
+
 WiFiServer server(80);
- 
-// NOTE: global_fb is only valid between capture and the HTTP response.
-// We copy the JPEG into a heap buffer so we can return the framebuffer
-// immediately, freeing the camera DMA slot for the next shot.
+
 uint8_t* photo_buf  = NULL;
 size_t   photo_len  = 0;
 bool     photo_ready = false;
  
-// ── Camera init ───────────────────────────────────────────────────────────────
+
+
 bool initCamera() {
   Serial.println("DEBUG: entering initCamera");
     Serial.flush();
 
     delay(500);
+/*
+----- FUNCTION TO CHECK THE CAMERA MODULE ------
+    // try every combination of likely SCCB pins
+int sda_pins[] = {40, 41, 39, 38, 21, 8};
+int scl_pins[] = {41, 40, 40, 39, 22, 9};
+
+for (int p = 0; p < 6; p++) {
+    Serial.printf("Trying SDA=%d SCL=%d\n", sda_pins[p], scl_pins[p]);
+    Serial.flush();
+    Wire.begin(sda_pins[p], scl_pins[p]);
+    for (byte addr = 1; addr < 127; addr++) {
+        Wire.beginTransmission(addr);
+        if (Wire.endTransmission() == 0) {
+            Serial.printf("  FOUND device at 0x%02X\n", addr);
+            Serial.flush();
+        }
+    }
+    Wire.end();
+    delay(100);
+}
+    */
+
     Serial.println("DEBUG: delay done, building config");
     Serial.flush();
     camera_config_t config;
@@ -64,21 +84,14 @@ bool initCamera() {
     config.pin_sccb_scl  = SIOC_GPIO_NUM;
     config.pin_pwdn      = PWDN_GPIO_NUM;
     config.pin_reset     = RESET_GPIO_NUM;
- 
-    // FIX #1: 60 MHz was the primary crash cause — OV3660 max is ~20 MHz.
-    // 10 MHz is the safest starting point; bump to 20 MHz only if stable.
     config.xclk_freq_hz  = 10000000;
- 
-    config.frame_size    = FRAMESIZE_QVGA;     // 320×240 — safe for DRAM
+    config.frame_size    = FRAMESIZE_QVGA;    
     config.pixel_format  = PIXFORMAT_JPEG;
     config.grab_mode     = CAMERA_GRAB_LATEST;
- 
-    // FIX #2: removed duplicate fb_location line; DRAM is fine for QVGA JPEG.
-    // Switch to CAMERA_FB_IN_PSRAM if you move to larger frame sizes.
     config.fb_location   = CAMERA_FB_IN_PSRAM;
- 
-    config.jpeg_quality  = 12;                 // 0 (best) – 63 (worst)
+    config.jpeg_quality  = 12;                
     config.fb_count      = 2;
+    
     Serial.println("DEBUG: calling esp_camera_init");
     Serial.flush();
 
@@ -92,14 +105,11 @@ bool initCamera() {
         return false;
     }
  
-    // FIX #4: re-enable the sensor tweaks from your commented block.
-    // These matter — vflip/hmirror orientation and disabling the colour bar
-    // test pattern that can appear on first boot.
     sensor_t* s = esp_camera_sensor_get();
     if (s != NULL) {
         s->set_vflip(s, 0);
         s->set_hmirror(s, 0);
-        s->set_colorbar(s, 0);   // disable test pattern
+        s->set_colorbar(s, 0); 
         Serial.println("Sensor settings applied.");
     }
  
@@ -107,12 +117,10 @@ bool initCamera() {
     return true;
 }
  
-// ── Setup ─────────────────────────────────────────────────────────────────────
+
 void setup() {
     Serial.begin(115200);
  
-    // FIX #5: don't block forever waiting for Serial — use a timeout so the
-    // device works untethered (no PC attached).
     unsigned long t = millis();
     while (!Serial && (millis() - t < 3000)) { delay(10); }
     delay(2000);
@@ -124,8 +132,6 @@ void setup() {
         while (true) { delay(1000); }   // stop here rather than crash-loop
     }
  
-    // FIX #6: re-enable WiFi sleep disable — without this a server drops
-    // clients intermittently when the radio power-saves between packets.
     WiFi.mode(WIFI_STA);
     WiFi.setSleep(false);
     WiFi.begin(ssid, password);
@@ -149,12 +155,8 @@ void setup() {
     server.begin();
     Serial.println("HTTP server started. Open the IP above in a browser.");
 }
- 
-// ── Capture ───────────────────────────────────────────────────────────────────
+
 void takePhoto() {
-    // FIX #7: the throwaway frame from your comments was the right idea.
-    // GRAB_LATEST still latches the previous frame on first call after idle.
-    // Discard it, then grab the fresh one.
     camera_fb_t* stale = esp_camera_fb_get();
     if (stale) esp_camera_fb_return(stale);
     delay(50);   // give sensor one frame period to fill the new buffer
@@ -166,10 +168,6 @@ void takePhoto() {
         return;
     }
  
-    // FIX #8: copy JPEG bytes into a plain heap buffer, then return the
-    // framebuffer immediately. Your old code returned global_fb right after
-    // capture, then tried to read global_fb->buf during the HTTP response —
-    // that's a use-after-free (dangling pointer → corrupt image or crash).
     if (photo_buf) {
         free(photo_buf);
         photo_buf = NULL;
@@ -183,17 +181,15 @@ void takePhoto() {
     }
     memcpy(photo_buf, fb->buf, fb->len);
     photo_len = fb->len;
-    esp_camera_fb_return(fb);   // DMA slot is free again
+    esp_camera_fb_return(fb);   
  
     photo_ready = true;
     Serial.printf("Photo captured: %d bytes\n", photo_len);
 }
- 
-// ── HTTP response helpers ─────────────────────────────────────────────────────
+
 void servePhoto(WiFiClient& client) {
     client.println("HTTP/1.1 200 OK");
     client.println("Content-Type: image/jpeg");
-    // FIX #9: was "Connection-Length" — typo breaks browsers entirely.
     client.printf("Content-Length: %d\r\n", photo_len);
     client.println("Connection: close");
     client.println();
@@ -209,20 +205,17 @@ void serveNoPhoto(WiFiClient& client) {
     client.println();
     client.print(msg);
 }
- 
-// ── Loop ──────────────────────────────────────────────────────────────────────
+
 void loop() {
-    // ── Button handling ───────────────────────────────────────────────────────
     if (digitalRead(BUTTON_PIN) == LOW) {
-        delay(50);  // debounce
+        delay(50);  
         if (digitalRead(BUTTON_PIN) == LOW) {
             Serial.println("Button pressed — capturing...");
             takePhoto();
             while (digitalRead(BUTTON_PIN) == LOW) { delay(10); }  // wait for release
         }
     }
- 
-    // ── HTTP server ───────────────────────────────────────────────────────────
+
     WiFiClient client = server.available();
     if (!client) return;
  
@@ -231,18 +224,17 @@ void loop() {
     unsigned long timeout = millis();
  
     while (client.connected()) {
-        if (millis() - timeout > 3000) {   // 3-second client timeout
+        if (millis() - timeout > 3000) {  
             Serial.println("Client timed out.");
             break;
         }
         if (!client.available()) continue;
  
         char c = client.read();
-        timeout = millis();   // reset timeout on activity
+        timeout = millis();  
  
         if (c == '\n') {
             if (currentLine.length() == 0) {
-                // Blank line = end of HTTP request headers → send response
                 if (photo_ready && photo_buf != NULL) {
                     servePhoto(client);
                 } else {
